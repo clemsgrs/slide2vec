@@ -5,7 +5,7 @@ from typing import Any
 import pandas as pd
 
 from hs2p import SlideSpec, load_tiling_result
-from hs2p.fileops import read_csv_keyed_by_sample_id
+from hs2p.fileops import promote_temp_file, read_csv_keyed_by_sample_id
 
 
 def atomic_write_dataframe_csv(df: pd.DataFrame, path: Path) -> None:
@@ -14,8 +14,8 @@ def atomic_write_dataframe_csv(df: pd.DataFrame, path: Path) -> None:
     A crash mid-write must never leave a half-written process_list.csv, since
     that breaks resume. We write to a sibling temp file and ``replace()`` it
     onto the target. Some network filesystems, notably CIFS shares, reject the
-    atomic replace step even when normal writes still work, so we fall back to a
-    direct overwrite in that case.
+    atomic replace step even when normal writes still work; hs2p's
+    ``promote_temp_file`` copies the temp file over the target in that case.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -29,13 +29,8 @@ def atomic_write_dataframe_csv(df: pd.DataFrame, path: Path) -> None:
         ) as handle:
             temp_path = Path(handle.name)
             df.to_csv(handle, index=False)
-        try:
-            temp_path.replace(path)
-        except PermissionError:
-            df.to_csv(path, index=False)
-            temp_path.unlink(missing_ok=True)
-        else:
-            temp_path = None
+        promote_temp_file(temp_path=temp_path, target_path=path)
+        temp_path = None
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)

@@ -133,22 +133,20 @@ class WSITileReader:
                 torch.empty((0, 3, ts, ts), dtype=torch.uint8),
                 {"reader_open_ms": 0.0, "reader_read_ms": 0.0},
             )
-        stderr_context = suppress_c_stderr() if self._backend == "cucim" else nullcontext()
-        with stderr_context:
-            was_closed = self._reader is None
-            open_start = time.perf_counter()
-            self._ensure_open()
-            reader_open_ms = (time.perf_counter() - open_start) * 1000.0 if was_closed else 0.0
-            read_start = time.perf_counter()
-            if self._use_supertiles:
-                tensor = self._read_batch_supertiles(tile_indices)
-            else:
-                tensor = self._read_batch_simple(tile_indices)
-            tensor = _area_resize_tile_batch(
-                tensor,
-                read_size_px=self._tile_size_px,
-                requested_size_px=self._requested_tile_size_px,
-            )
+        was_closed = self._reader is None
+        open_start = time.perf_counter()
+        self._ensure_open()
+        reader_open_ms = (time.perf_counter() - open_start) * 1000.0 if was_closed else 0.0
+        read_start = time.perf_counter()
+        if self._use_supertiles:
+            tensor = self._read_batch_supertiles(tile_indices)
+        else:
+            tensor = self._read_batch_simple(tile_indices)
+        tensor = _area_resize_tile_batch(
+            tensor,
+            read_size_px=self._tile_size_px,
+            requested_size_px=self._requested_tile_size_px,
+        )
         reader_read_ms = (time.perf_counter() - read_start) * 1000.0
         return tensor, {"reader_open_ms": reader_open_ms, "reader_read_ms": reader_read_ms}
 
@@ -396,14 +394,12 @@ class WSIRegionReader:
                 torch.empty((0, 3, self._out_size_px, self._out_size_px), dtype=torch.uint8),
                 {"reader_open_ms": 0.0, "reader_read_ms": 0.0},
             )
-        stderr_context = suppress_c_stderr() if self._backend == "cucim" else nullcontext()
-        with stderr_context:
-            was_closed = self._reader is None
-            open_start = time.perf_counter()
-            self._ensure_open()
-            reader_open_ms = (time.perf_counter() - open_start) * 1000.0 if was_closed else 0.0
-            read_start = time.perf_counter()
-            regions = self._read_regions_batch(locations)
+        was_closed = self._reader is None
+        open_start = time.perf_counter()
+        self._ensure_open()
+        reader_open_ms = (time.perf_counter() - open_start) * 1000.0 if was_closed else 0.0
+        read_start = time.perf_counter()
+        regions = self._read_regions_batch(locations)
         reader_read_ms = (time.perf_counter() - read_start) * 1000.0
         batch = np.stack([self._prepare_region(region) for region in regions], axis=0)
         tensor = torch.from_numpy(batch).permute(0, 3, 1, 2).contiguous()
