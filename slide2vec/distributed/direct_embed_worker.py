@@ -18,6 +18,7 @@ def main(argv=None) -> int:
 
     import slide2vec.distributed as distributed
     from slide2vec.api import Model
+    from slide2vec.distributed.worker_entry import load_backend_in_turn
     from slide2vec.runtime.embedding_pipeline import (
         compute_embedded_slides,
         compute_hierarchical_embedding_shard_for_slide,
@@ -91,7 +92,7 @@ def main(argv=None) -> int:
             work_unit = request["work_unit"]
             shard_stem = work_unit_shard_stem(*decode_work_unit(work_unit))
             slide, tiling_result = paired_by_unit[work_unit]
-            loaded = model._load_backend()
+            loaded = load_backend_in_turn(model)
             # The parent writes the sidecar without loading the encoder; hand it the record.
             transform = transform_record(getattr(loaded, "transforms", None))
             if is_hierarchical_preprocessing(preprocessing):
@@ -158,6 +159,8 @@ def main(argv=None) -> int:
             )
             torch.save(payload, coordination_dir / f"{stem}.embedded.pt")
 
+        # Under the contract declared above, so compute_embedded_slides reuses this backend.
+        load_backend_in_turn(model)
         compute_embedded_slides(
             model,
             assigned_slides,

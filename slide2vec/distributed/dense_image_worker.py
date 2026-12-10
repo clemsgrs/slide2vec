@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from slide2vec.distributed.worker_entry import (
+    load_backend_in_turn,
     model_from_request,
     resolve_worker_rank,
     worker_args_parser,
@@ -59,7 +60,7 @@ def main(argv=None) -> int:
     # constructor settings this geometry implies. emit_run_info=False — the run-info line is
     # logged once by the parent, not once per rank.
     model._declare_dense_encoder_input(dense, emit_run_info=False)
-    loaded = model._load_backend()
+    loaded = load_backend_in_turn(model)
 
     with worker_progress_context(request, rank=rank):
         def _on_batch(count: int) -> None:

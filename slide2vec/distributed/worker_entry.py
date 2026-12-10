@@ -16,10 +16,13 @@ import argparse
 import os
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 
 #: Set by :mod:`slide2vec.distributed.pin_gpu` once this process sees only its own GPU.
 PINNED_ENV = "SLIDE2VEC_WORKER_GPU_PINNED"
+#: A directory new to each torchrun launch, where the ranks take turns to load the encoder.
+MODEL_LOAD_DIR_ENV = "SLIDE2VEC_MODEL_LOAD_DIR"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -80,6 +83,33 @@ def model_from_request(request: dict, *, rank: WorkerRank):
         output_variant=model_spec.get("output_variant"),
         allow_non_recommended_settings=bool(model_spec.get("allow_non_recommended_settings", False)),
     )
+
+
+def load_backend_in_turn(model):
+    """Load ``model``'s backend; in a torchrun launch, one rank first and the rest after it.
+
+    Loading can fill a cache that every rank reads back: transformers copies a
+    ``trust_remote_code`` repo's files into its module cache one by one, and a rank that
+    finds the first file reads the others before a sibling has copied them (issue #405).
+    So the first rank to take the lock in the launch's :data:`MODEL_LOAD_DIR_ENV` directory
+    loads alone and leaves a marker; the others wait for it, then load at the same time. A
+    failed first load leaves no marker, so the next rank to take the lock loads alone.
+    Without the env var (a worker launched bare, or a test) the backend loads directly.
+    """
+    load_dir = os.environ.get(MODEL_LOAD_DIR_ENV)
+    if not load_dir:
+        return model._load_backend()
+    import fcntl
+
+    marker = Path(load_dir) / "loaded"
+    with open(Path(load_dir) / "load.lock", "a") as lock:
+        # Released when the file closes, so also when this process dies mid-load.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not marker.exists():
+            loaded = model._load_backend()
+            marker.touch()
+            return loaded
+    return model._load_backend()
 
 
 def worker_progress_context(request: dict, *, rank: WorkerRank):
