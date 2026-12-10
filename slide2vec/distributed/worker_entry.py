@@ -121,6 +121,9 @@ def worker_progress_context(request: dict, *, rank: WorkerRank):
         return nullcontext()
     return activate_progress_reporter(
         JsonlProgressReporter(
-            progress_events_path, rank=rank.global_rank, progress_label=f"cuda:{rank.local_rank}"
+            progress_events_path,
+            rank=rank.global_rank,
+            progress_label=f"cuda:{rank.local_rank}",
+            min_interval_s=1.0,
         )
     )
