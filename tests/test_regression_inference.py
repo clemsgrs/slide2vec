@@ -1618,7 +1618,8 @@ def test_pipeline_worker_disables_result_collection_when_streaming(monkeypatch, 
         Model,
         "from_preset",
         lambda *args, **kwargs: SimpleNamespace(
-            _declare_encoder_input=_noop_declare_encoder_input
+            _declare_encoder_input=_noop_declare_encoder_input,
+            _load_backend=lambda: SimpleNamespace(),
         ),
     )
     monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)
@@ -5489,7 +5490,8 @@ def test_direct_embed_worker_slide_shard_writes_per_class_payloads_without_colli
         Model,
         "from_preset",
         lambda *args, **kwargs: SimpleNamespace(
-            _declare_encoder_input=_noop_declare_encoder_input
+            _declare_encoder_input=_noop_declare_encoder_input,
+            _load_backend=lambda: SimpleNamespace(),
         ),
     )
     monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)
@@ -5683,7 +5685,8 @@ def test_pipeline_worker_embeds_every_class_of_a_multi_class_slide(monkeypatch, 
         Model,
         "from_preset",
         lambda *args, **kwargs: SimpleNamespace(
-            _declare_encoder_input=_noop_declare_encoder_input
+            _declare_encoder_input=_noop_declare_encoder_input,
+            _load_backend=lambda: SimpleNamespace(),
         ),
     )
     monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)

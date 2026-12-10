@@ -19,6 +19,7 @@ import torch
 from hs2p import SlideSpec
 
 from slide2vec.artifacts import normalize_artifact_annotation
+from slide2vec.distributed.worker_entry import MODEL_LOAD_DIR_ENV
 from slide2vec.progress import emit_progress_event, read_progress_events
 from slide2vec.runtime.hierarchical import num_tiles
 
@@ -204,16 +205,21 @@ def run_torchrun_worker(
     package_root = str(Path(__file__).resolve().parents[2])
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [package_root, env.get("PYTHONPATH")]))
-    process = popen_factory(
-        command,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        start_new_session=True,
-    )
+    # Where the ranks take turns to load the encoder (see load_backend_in_turn). New for each
+    # launch: the caches the first load fills can be empty again in the next job.
+    model_load_dir = tempfile.mkdtemp(prefix="slide2vec-model-load-")
+    env[MODEL_LOAD_DIR_ENV] = model_load_dir
+    process = None
     try:
+        process = popen_factory(
+            command,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
         stdout_chunks: list[str] = []
         stderr_chunks: list[str] = []
         stdout_thread = threading.Thread(target=drain_stream_to_buffer, args=(process.stdout, stdout_chunks), daemon=True)
@@ -254,7 +260,9 @@ def run_torchrun_worker(
         # On any early exit (Ctrl-C, converted SIGTERM, RuntimeError) reap the
         # whole worker group so no orphaned agent/workers keep holding the GPUs.
         # No-op on the normal path: the agent has already exited.
-        terminate_process_group(process)
+        if process is not None:
+            terminate_process_group(process)
+        shutil.rmtree(model_load_dir, ignore_errors=True)
         if previous_sigterm is not None:
             signal.signal(signal.SIGTERM, previous_sigterm)
 

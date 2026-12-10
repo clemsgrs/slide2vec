@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from slide2vec.distributed.worker_entry import (
+    load_backend_in_turn,
     model_from_request,
     resolve_worker_rank,
     worker_args_parser,
@@ -49,7 +50,7 @@ def main(argv=None) -> int:
     # (the declaration is idempotent): a backend is never handed out without a stated
     # contract. emit_run_info=False — the run-info line is logged once by the parent.
     model._declare_given_encoder_input(emit_run_info=False)
-    loaded = model._load_backend()
+    loaded = load_backend_in_turn(model)
 
     with worker_progress_context(request, rank=rank):
         def _on_batch(count: int) -> None:

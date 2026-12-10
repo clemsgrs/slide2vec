@@ -17,6 +17,7 @@ def get_args_parser(add_help: bool = True) -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     import slide2vec.distributed as distributed
     from slide2vec.api import Model
+    from slide2vec.distributed.worker_entry import load_backend_in_turn
     from slide2vec.runtime.embedding_pipeline import compute_embedded_slides
     from slide2vec.runtime.manifest import load_successful_tiled_slides
     from slide2vec.runtime.persist_callbacks import build_incremental_persist_callback
@@ -83,6 +84,8 @@ def main(argv=None) -> int:
             execution=execution,
             process_list_path=None,
         )
+        # Under the contract declared above, so compute_embedded_slides reuses this backend.
+        load_backend_in_turn(model)
         compute_embedded_slides(
             model,
             assigned_slides,
