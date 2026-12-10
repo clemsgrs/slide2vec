@@ -989,6 +989,247 @@ def test_jsonl_progress_reporter_tags_worker_events_with_gpu_label(tmp_path: Pat
     assert events[0].payload["progress_label"] == "cuda:1"
 
 
+def _emit_embedding_batch(reporter, *, sample_id: str, batch_index: int, processed: int, total: int) -> None:
+    """Emit the two events one embedding batch produces, as ``runtime/batching.py`` does."""
+    import slide2vec.progress as progress
+
+    reporter.emit(
+        progress.ProgressEvent(
+            kind="embedding.batch.timing",
+            payload={"sample_id": sample_id, "batch_index": batch_index, "batch_size": 16},
+        )
+    )
+    reporter.emit(
+        progress.ProgressEvent(
+            kind="embedding.tile.progress",
+            payload={"sample_id": sample_id, "processed": processed, "total": total},
+        )
+    )
+
+
+def _written_events(path: Path):
+    import slide2vec.progress as progress
+
+    events, _offsets = progress.read_progress_events(path)
+    return events
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"min_interval_s": None}], ids=["default", "explicit-none"])
+def test_jsonl_progress_reporter_without_interval_writes_every_batch_event(tmp_path: Path, kwargs):
+    import slide2vec.progress as progress
+
+    progress_path = tmp_path / "logs" / "worker.progress.jsonl"
+    reporter = progress.JsonlProgressReporter(progress_path, **kwargs)
+    for batch_index in range(1, 201):
+        _emit_embedding_batch(
+            reporter, sample_id="slide-a", batch_index=batch_index, processed=batch_index * 16, total=3200
+        )
+    reporter.close()
+
+    kinds = [event.kind for event in _written_events(progress_path)]
+
+    assert kinds.count("embedding.batch.timing") == 200
+    assert kinds.count("embedding.tile.progress") == 200
+
+
+class _ManualClock:
+    """A monotonic clock the test advances by hand, in whole milliseconds."""
+
+    def __init__(self) -> None:
+        self.ms = 0
+
+    def __call__(self) -> float:
+        return self.ms / 1000
+
+
+def test_jsonl_progress_reporter_interval_bounds_batch_events_by_elapsed_time(tmp_path: Path):
+    import slide2vec.progress as progress
+
+    clock = _ManualClock()
+    progress_path = tmp_path / "logs" / "worker.progress.jsonl"
+    reporter = progress.JsonlProgressReporter(progress_path, min_interval_s=1.0, clock=clock)
+    # 1000 batches, one every 10 ms: the first 10 s (t = 0.00 .. 9.99 s) of a long slide.
+    for batch_index in range(1, 1001):
+        _emit_embedding_batch(
+            reporter, sample_id="slide-a", batch_index=batch_index, processed=batch_index * 16, total=1_000_000
+        )
+        clock.ms += 10
+    reporter.close()
+
+    events = _written_events(progress_path)
+    timing = [event for event in events if event.kind == "embedding.batch.timing"]
+    tile_progress = [event for event in events if event.kind == "embedding.tile.progress"]
+
+    # One per elapsed second (t = 0, 1, ..., 9), not one per batch.
+    assert [event.payload["batch_index"] for event in timing] == [1, 101, 201, 301, 401, 501, 601, 701, 801, 901]
+    assert [event.payload["processed"] for event in tile_progress] == [
+        16, 1616, 3216, 4816, 6416, 8016, 9616, 11216, 12816, 14416
+    ]
+
+
+def test_jsonl_progress_reporter_interval_always_writes_each_slides_final_tile_progress(tmp_path: Path):
+    import slide2vec.progress as progress
+
+    clock = _ManualClock()
+    progress_path = tmp_path / "logs" / "worker.progress.jsonl"
+    reporter = progress.JsonlProgressReporter(progress_path, min_interval_s=1.0, clock=clock)
+    # Two short slides, 3 batches each, all inside the first interval (the clock never moves).
+    for sample_id in ("slide-a", "slide-b"):
+        for batch_index in range(1, 4):
+            _emit_embedding_batch(
+                reporter, sample_id=sample_id, batch_index=batch_index, processed=batch_index * 16, total=48
+            )
+    reporter.close()
+
+    tile_progress = [
+        (event.payload["sample_id"], event.payload["processed"])
+        for event in _written_events(progress_path)
+        if event.kind == "embedding.tile.progress"
+    ]
+
+    assert tile_progress == [("slide-a", 16), ("slide-a", 48), ("slide-b", 48)]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "dense.batch.finished",
+        "images.batch.finished",
+        "dense.images.batch.finished",
+        "embedding.slide.started",
+        "embedding.slide.finished",
+    ],
+)
+def test_jsonl_progress_reporter_interval_never_drops_other_kinds(tmp_path: Path, kind: str):
+    import slide2vec.progress as progress
+
+    clock = _ManualClock()
+    progress_path = tmp_path / "logs" / "worker.progress.jsonl"
+    reporter = progress.JsonlProgressReporter(progress_path, min_interval_s=1.0, clock=clock)
+    # Increment-carrying events a consumer sums: every one must land, even inside one interval.
+    for _ in range(50):
+        reporter.emit(progress.ProgressEvent(kind=kind, payload={"rank": 0, "images": 4}))
+    reporter.close()
+
+    assert [event.kind for event in _written_events(progress_path)] == [kind] * 50
+
+
+class _FlakyDiskHandle:
+    """Wraps a real file; while ``full`` is set, ``fail_on`` raises like a full disk."""
+
+    def __init__(self, handle, *, fail_on: str) -> None:
+        self._handle = handle
+        self.fail_on = fail_on
+        self.full = False
+
+    def _maybe_fail(self, operation: str) -> None:
+        if self.full and self.fail_on == operation:
+            raise OSError(28, "No space left on device")
+
+    def write(self, text: str) -> int:
+        self._maybe_fail("write")
+        return self._handle.write(text)
+
+    def flush(self) -> None:
+        self._maybe_fail("flush")
+        self._handle.flush()
+
+    def close(self) -> None:
+        self._maybe_fail("close")
+        self._handle.close()
+
+
+def _open_reporter_on_flaky_disk(monkeypatch, progress_path: Path, *, fail_on: str):
+    """Build a ``JsonlProgressReporter`` whose file sits on a disk the test can fill."""
+    import slide2vec.progress as progress
+
+    disks = []
+    real_open = Path.open
+
+    def open_on_flaky_disk(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        if self != progress_path:
+            return handle
+        disks.append(_FlakyDiskHandle(handle, fail_on=fail_on))
+        return disks[-1]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_on_flaky_disk)
+        reporter = progress.JsonlProgressReporter(progress_path)
+    (disk,) = disks
+    return reporter, disk
+
+
+@pytest.mark.parametrize(
+    ("fail_on", "expected_written"),
+    [
+        ("write", ["before"]),
+        # A failing flush comes after the line reached the file.
+        ("flush", ["before", "first-failure"]),
+    ],
+)
+def test_jsonl_progress_reporter_write_error_warns_once_and_stops_writing(
+    tmp_path: Path, monkeypatch, caplog, fail_on: str, expected_written: list[str]
+):
+    import logging
+
+    import slide2vec.progress as progress
+
+    progress_path = tmp_path / "logs" / "worker.progress.jsonl"
+    reporter, disk = _open_reporter_on_flaky_disk(monkeypatch, progress_path, fail_on=fail_on)
+
+    def slide_started(sample_id: str):
+        return progress.ProgressEvent(kind="embedding.slide.started", payload={"sample_id": sample_id})
+
+    with caplog.at_level(logging.WARNING, logger="slide2vec.progress"):
+        reporter.emit(slide_started("before"))
+        disk.full = True
+        reporter.emit(slide_started("first-failure"))
+        reporter.emit(slide_started("second-failure"))
+        disk.full = False
+        reporter.emit(slide_started("after-recovery"))
+        reporter.close()
+
+    assert [event.payload["sample_id"] for event in _written_events(progress_path)] == expected_written
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert str(progress_path) in warnings[0].getMessage()
+    assert "No space left on device" in warnings[0].getMessage()
+
+
+def test_jsonl_progress_reporter_close_error_does_not_raise(tmp_path: Path, monkeypatch, caplog):
+    import logging
+
+    import slide2vec.progress as progress
+
+    progress_path = tmp_path / "logs" / "worker.progress.jsonl"
+    reporter, disk = _open_reporter_on_flaky_disk(monkeypatch, progress_path, fail_on="close")
+    reporter.emit(progress.ProgressEvent(kind="embedding.slide.started", payload={"sample_id": "slide-a"}))
+    disk.full = True
+
+    with caplog.at_level(logging.WARNING, logger="slide2vec.progress"):
+        reporter.close()
+
+    assert [event.payload["sample_id"] for event in _written_events(progress_path)] == ["slide-a"]
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert str(progress_path) in warnings[0].getMessage()
+
+
+def test_worker_progress_context_rate_limits_batch_events_to_one_per_second(tmp_path: Path):
+    import slide2vec.progress as progress
+    from slide2vec.distributed.worker_entry import WorkerRank, worker_progress_context
+
+    rank = WorkerRank(global_rank=1, world_size=2, local_rank=1, device_ordinal=1)
+    request = {"progress_events_path": str(tmp_path / "logs" / "worker.progress.jsonl")}
+
+    with worker_progress_context(request, rank=rank):
+        reporter = progress.get_progress_reporter()
+
+    assert isinstance(reporter, progress.JsonlProgressReporter)
+    assert reporter.min_interval_s == 1.0
+
+
 def test_read_progress_events_ignores_trailing_partial_jsonl_line(tmp_path: Path):
     import slide2vec.progress as progress
 

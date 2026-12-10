@@ -72,6 +72,7 @@ def main(argv=None) -> int:
             progress_events_path,
             rank=global_rank,
             progress_label=f"cuda:{local_rank}",
+            min_interval_s=1.0,
         )
         if progress_events_path
         else None

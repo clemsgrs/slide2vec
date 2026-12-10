@@ -1652,6 +1652,63 @@ def test_pipeline_worker_disables_result_collection_when_streaming(monkeypatch, 
     assert captured["collect_results"] is False
 
 
+def test_pipeline_worker_rate_limits_batch_progress_events_to_one_per_second(monkeypatch, tmp_path: Path):
+    import slide2vec.distributed as distributed
+    import slide2vec.progress as progress
+    import slide2vec.runtime.serialization as serialization
+    from slide2vec.api import Model
+    from slide2vec.distributed import pipeline_worker
+
+    request_path = tmp_path / "request.json"
+    request_path.write_text(
+        json.dumps(
+            {
+                "model": {"name": "virchow2", "allow_non_recommended_settings": False},
+                "preprocessing": {},
+                "execution": {},
+                "tiling_input_dir": str(tmp_path),
+                "work_units": ["slide-a"],
+                "progress_events_path": str(tmp_path / "logs" / "pipeline.progress.jsonl"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    slide = make_slide("slide-a")
+    tiling_result = SimpleNamespace(x=np.array([0]), y=np.array([1]), tile_size_lv0=224)
+    captured = {}
+
+    monkeypatch.setattr(distributed, "enable", lambda overwrite=True: None)
+    monkeypatch.setattr(distributed, "get_local_rank", lambda: 0)
+    monkeypatch.setattr(distributed, "get_global_rank", lambda: 0)
+    monkeypatch.setattr(distributed, "get_global_size", lambda: 1)
+    monkeypatch.setattr(
+        Model,
+        "from_preset",
+        lambda *args, **kwargs: SimpleNamespace(_declare_encoder_input=_noop_declare_encoder_input, _load_backend=lambda: SimpleNamespace()),
+    )
+    monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)
+    monkeypatch.setattr(serialization, "deserialize_execution", lambda payload: ExecutionOptions(output_dir=tmp_path))
+    monkeypatch.setattr(
+        manifest,
+        "load_successful_tiled_slides",
+        lambda tiling_input_dir, *, sample_ids=None, work_units=None: ([slide], [tiling_result]),
+    )
+    monkeypatch.setattr(persist_callbacks, "build_incremental_persist_callback",
+        lambda **kwargs: (lambda *args, **kwargs: None, [], []),
+    )
+
+    def fake_compute_embedded_slides(*args, **kwargs):
+        captured["reporter"] = progress.get_progress_reporter()
+        return []
+
+    monkeypatch.setattr(embedding_pipeline, "compute_embedded_slides", fake_compute_embedded_slides)
+
+    assert pipeline_worker.main(["--output-dir", str(tmp_path), "--request-path", str(request_path)]) == 0
+    assert isinstance(captured["reporter"], progress.JsonlProgressReporter)
+    assert captured["reporter"].min_interval_s == 1.0
+
+
 def test_run_pipeline_local_branch_persists_completed_slides_before_later_failure(monkeypatch, tmp_path: Path):
     import slide2vec.inference as inference
 
@@ -5529,6 +5586,63 @@ def test_direct_embed_worker_slide_shard_writes_per_class_payloads_without_colli
     assert tumor_path.is_file()
     assert stroma_path.is_file()
     assert tumor_path != stroma_path
+
+
+def test_direct_embed_worker_rate_limits_batch_progress_events_to_one_per_second(monkeypatch, tmp_path: Path):
+    import slide2vec.distributed as distributed
+    import slide2vec.progress as progress
+    import slide2vec.runtime.serialization as serialization
+    from slide2vec.api import Model
+    from slide2vec.distributed import direct_embed_worker
+
+    coordination_dir = tmp_path / "coordination"
+    coordination_dir.mkdir()
+    request_path = tmp_path / "request.json"
+    request_path.write_text(
+        json.dumps(
+            {
+                "model": {"name": "virchow2", "allow_non_recommended_settings": False},
+                "preprocessing": {},
+                "execution": {},
+                "coordination_dir": str(coordination_dir),
+                "strategy": "slide_shard",
+                "assignments": {"0": ["slide-a"]},
+                "progress_events_path": str(tmp_path / "logs" / "direct.progress.jsonl"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    slide = make_slide("slide-a")
+    tiling_result = SimpleNamespace(x=np.array([0]), y=np.array([1]), tile_size_lv0=224)
+    captured = {}
+
+    monkeypatch.setattr(distributed, "enable", lambda overwrite=True: None)
+    monkeypatch.setattr(distributed, "get_local_rank", lambda: 0)
+    monkeypatch.setattr(distributed, "get_global_rank", lambda: 0)
+    monkeypatch.setattr(distributed, "get_global_size", lambda: 1)
+    monkeypatch.setattr(
+        Model,
+        "from_preset",
+        lambda *args, **kwargs: SimpleNamespace(_declare_encoder_input=_noop_declare_encoder_input, _load_backend=lambda: SimpleNamespace()),
+    )
+    monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)
+    monkeypatch.setattr(serialization, "deserialize_execution", lambda payload: ExecutionOptions(output_dir=tmp_path))
+    monkeypatch.setattr(
+        manifest,
+        "load_successful_tiled_slides",
+        lambda output_dir, *, sample_ids=None, work_units=None: ([slide], [tiling_result]),
+    )
+
+    def fake_compute(*args, **kwargs):
+        captured["reporter"] = progress.get_progress_reporter()
+        return []
+
+    monkeypatch.setattr(embedding_pipeline, "compute_embedded_slides", fake_compute)
+
+    assert direct_embed_worker.main(["--output-dir", str(tmp_path), "--request-path", str(request_path)]) == 0
+    assert isinstance(captured["reporter"], progress.JsonlProgressReporter)
+    assert captured["reporter"].min_interval_s == 1.0
 
 
 def test_direct_embed_worker_hierarchical_tile_shard_writes_rank_payload(monkeypatch, tmp_path: Path):

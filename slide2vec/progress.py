@@ -2,12 +2,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import json
+import logging
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,31 +41,83 @@ class NullProgressReporter:
         print(message, file=target, flush=True)
 
 
+#: Per-batch kinds :class:`JsonlProgressReporter` drops between writes when given an interval.
+_RATE_LIMITED_KINDS = frozenset({"embedding.batch.timing", "embedding.tile.progress"})
+
+
+def _is_final_tile_progress(event: ProgressEvent) -> bool:
+    """A slide's last tile count, which a rate-limited reporter still writes so totals end exact."""
+    if event.kind != "embedding.tile.progress":
+        return False
+    processed = event.payload.get("processed")
+    total = event.payload.get("total")
+    return processed is not None and total is not None and processed >= total
+
+
 class JsonlProgressReporter:
+    """Append progress events to a jsonl file, one JSON object per line.
+
+    With ``min_interval_s``, it writes at most one ``embedding.batch.timing`` and one
+    ``embedding.tile.progress`` event per interval, timed by ``clock``. A slide's final tile
+    count (``processed >= total``) and every other kind are always written. An ``OSError``
+    while writing logs one warning and stops the reporter; it never fails the run.
+    """
+
     def __init__(
         self,
         path: str | Path,
         *,
         rank: int | None = None,
         progress_label: str | None = None,
+        min_interval_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         base_path = Path(path)
         self.path = ranked_progress_events_path(base_path, rank=rank) if rank is not None else base_path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = self.path.open("a", encoding="utf-8", buffering=1)
         self.progress_label = progress_label
+        self.min_interval_s = min_interval_s
+        self._clock = clock
+        self._last_written_at: dict[str, float] = {}
+        self._write_failed = False
+
+    def _rate_limited(self, event: ProgressEvent) -> bool:
+        if self.min_interval_s is None or event.kind not in _RATE_LIMITED_KINDS:
+            return False
+        now = self._clock()
+        last = self._last_written_at.get(event.kind)
+        if last is not None and now - last < self.min_interval_s and not _is_final_tile_progress(event):
+            return True
+        self._last_written_at[event.kind] = now
+        return False
 
     def emit(self, event: ProgressEvent) -> None:
+        if self._write_failed or self._rate_limited(event):
+            return
         payload = {
             "kind": event.kind,
             "payload": _with_progress_label(event.payload, self.progress_label),
             "timestamp": time.time(),
         }
-        self._handle.write(json.dumps(payload, sort_keys=True) + "\n")
-        self._handle.flush()
+        try:
+            self._handle.write(json.dumps(payload, sort_keys=True) + "\n")
+            self._handle.flush()
+        except OSError as exc:
+            self._stop_writing(exc)
+
+    def _stop_writing(self, exc: OSError) -> None:
+        """Progress reporting must never fail an extraction: warn once, then go quiet."""
+        if self._write_failed:
+            return
+        self._write_failed = True
+        logger.warning("Stopped writing progress events to %s after an error: %s", self.path, exc)
 
     def close(self) -> None:
-        self._handle.close()
+        try:
+            self._handle.close()
+        except OSError as exc:
+            self._stop_writing(exc)
 
     def write_log(self, message: str, *, stream=None) -> None:
         target = stream or sys.stdout
