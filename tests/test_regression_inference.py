@@ -1685,7 +1685,7 @@ def test_pipeline_worker_rate_limits_batch_progress_events_to_one_per_second(mon
     monkeypatch.setattr(
         Model,
         "from_preset",
-        lambda *args, **kwargs: SimpleNamespace(_declare_encoder_input=_noop_declare_encoder_input),
+        lambda *args, **kwargs: SimpleNamespace(_declare_encoder_input=_noop_declare_encoder_input, _load_backend=lambda: SimpleNamespace()),
     )
     monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)
     monkeypatch.setattr(serialization, "deserialize_execution", lambda payload: ExecutionOptions(output_dir=tmp_path))
@@ -5624,7 +5624,7 @@ def test_direct_embed_worker_rate_limits_batch_progress_events_to_one_per_second
     monkeypatch.setattr(
         Model,
         "from_preset",
-        lambda *args, **kwargs: SimpleNamespace(_declare_encoder_input=_noop_declare_encoder_input),
+        lambda *args, **kwargs: SimpleNamespace(_declare_encoder_input=_noop_declare_encoder_input, _load_backend=lambda: SimpleNamespace()),
     )
     monkeypatch.setattr(serialization, "deserialize_preprocessing", lambda payload: DEFAULT_PREPROCESSING)
     monkeypatch.setattr(serialization, "deserialize_execution", lambda payload: ExecutionOptions(output_dir=tmp_path))
