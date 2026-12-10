@@ -1047,36 +1047,43 @@ def run_pipeline_with_coordinates(
                 tiling_input_dir=Path(coordinates_dir),
                 on_slide_persisted=on_slide_persisted,
             )
-            return RunResult(
-                tile_artifacts=tile_artifacts,
-                hierarchical_artifacts=hierarchical_artifacts,
-                slide_artifacts=slide_artifacts,
+        else:
+            local_persist_callback, _, _ = persist_callbacks.build_incremental_persist_callback(
+                model=model,
+                preprocessing=resolved_preprocessing,
+                execution=execution,
                 process_list_path=process_list_path,
+                on_artifact=on_slide_persisted,
             )
-        local_persist_callback, _, _ = persist_callbacks.build_incremental_persist_callback(
-            model=model,
-            preprocessing=resolved_preprocessing,
-            execution=execution,
-            process_list_path=process_list_path,
-            on_artifact=on_slide_persisted,
+            embedding_pipeline.compute_embedded_slides(
+                model,
+                embeddable_slides,
+                embeddable_tiling_results,
+                preprocessing=resolved_preprocessing,
+                execution=execution,
+                on_embedded_slide=local_persist_callback,
+                collect_results=False,
+            )
+            tile_artifacts, hierarchical_artifacts, slide_artifacts = _reconcile_embedding_process_list(
+                model=model,
+                preprocessing=resolved_preprocessing,
+                execution=execution,
+                process_list_path=process_list_path,
+                embeddable_slides=embeddable_slides,
+                output_dir=output_dir,
+                embeddable_tiling_results=embeddable_tiling_results,
+            )
+        emit_progress(
+            "embedding.finished",
+            slide_count=len(embeddable_slides),
+            slides_completed=len(embeddable_slides),
+            tile_artifacts=len(tile_artifacts) + len(hierarchical_artifacts),
+            slide_artifacts=len(slide_artifacts),
         )
-        embedding_pipeline.compute_embedded_slides(
-            model,
-            embeddable_slides,
-            embeddable_tiling_results,
-            preprocessing=resolved_preprocessing,
-            execution=execution,
-            on_embedded_slide=local_persist_callback,
-            collect_results=False,
-        )
-        tile_artifacts, hierarchical_artifacts, slide_artifacts = _reconcile_embedding_process_list(
-            model=model,
-            preprocessing=resolved_preprocessing,
-            execution=execution,
-            process_list_path=process_list_path,
-            embeddable_slides=embeddable_slides,
-            output_dir=output_dir,
-            embeddable_tiling_results=embeddable_tiling_results,
+        emit_progress(
+            "run.finished",
+            output_dir=str(output_dir),
+            logs_dir=str(output_dir / "logs"),
         )
         return RunResult(
             tile_artifacts=tile_artifacts,

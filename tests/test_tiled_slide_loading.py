@@ -1,4 +1,4 @@
-"""Loading tiled slides from a real ``process_list.csv``: which rows load, and zero-tile sidecars.
+"""Loading tiled slides from a real ``process_list.csv``: which rows load, zero-tile sidecars and run events.
 
 Ways it could go wrong, each covered below:
 
@@ -7,7 +7,8 @@ Ways it could go wrong, each covered below:
 * the zero-tile warning repeats in each multi-GPU rank, or a rank loads another rank's units;
 * a multi-class slide's zero-tile class is loaded by the ranks that embed its other class,
   including when that other class is ``tissue``, whose work unit is the bare sample id;
-* a zero-tile slide is embedded, or the set of embedded slides changes.
+* a zero-tile slide is embedded, or the set of embedded slides changes;
+* an entry point leaves its ``run.started`` open, closes it twice, or finishes a failed run.
 """
 
 import importlib
@@ -18,12 +19,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 from hs2p import FilterConfig, MaskSamplingConfig, PreviewConfig, SegmentationConfig, SlideSpec
 from PIL import Image
 
 import slide2vec.inference as inference
 from slide2vec.api import ExecutionOptions, PreprocessingConfig
 from slide2vec.artifacts import load_array, load_metadata
+from slide2vec.progress import ProgressEvent, activate_progress_reporter
 from slide2vec.runtime import distributed_stage, embedding_pipeline, manifest, tiling_pipeline
 from slide2vec.runtime.distributed import encode_work_unit
 from tests.tiling_helpers import tiling_config
@@ -232,7 +235,7 @@ def encoded(monkeypatch) -> list[tuple[str, str | None]]:
         assert len(tiling_result.x) > 0, f"{slide.sample_id} has no tile to encode"
         encoded_units.append((slide.sample_id, tiling_result.annotation))
         count = len(tiling_result.x) if tile_indices is None else len(tile_indices)
-        return np.ones((count, 2), dtype=np.float32)
+        return torch.ones((count, 2))
 
     monkeypatch.setattr(embedding_pipeline, "compute_tile_embeddings_for_slide", encode_tiles)
     return encoded_units
@@ -438,3 +441,151 @@ def test_a_zero_tile_class_gets_its_sidecar_and_one_warning(
     assert _no_tiles_warnings(caplog) == ["Skipping slide: no tiles extracted"]
     sidecar = load_metadata(output_dir / "tile_embeddings" / "stroma" / "slide.meta.json")
     assert (sidecar["num_tiles"], sidecar["feature_dim"]) == (0, None)
+
+
+# --- run events ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def events() -> list[ProgressEvent]:
+    """Record the progress events emitted while the test runs."""
+    recorded: list[ProgressEvent] = []
+    reporter = SimpleNamespace(
+        emit=recorded.append, close=lambda: None, write_log=lambda message, *, stream=None: None
+    )
+    with activate_progress_reporter(reporter):
+        yield recorded
+
+
+def test_run_with_coordinates_finishes_embedding_then_the_run(tmp_path, encoded, num_gpus, events):
+    coordinates_dir = _shared_tiling_dir(tmp_path)
+    output_dir = tmp_path / "out"
+    requested = [_slide(tmp_path, "requested", TISSUE), _slide(tmp_path, "requested-empty", BACKGROUND)]
+
+    inference.run_pipeline_with_coordinates(
+        _model(),
+        coordinates_dir=coordinates_dir,
+        slides=requested,
+        preprocessing=PREPROCESSING,
+        execution=ExecutionOptions(output_dir=output_dir, output_format="npz", num_gpus=num_gpus),
+    )
+
+    assert [(event.kind, event.payload) for event in events[-2:]] == [
+        (
+            "embedding.finished",
+            {"slide_count": 1, "slides_completed": 1, "tile_artifacts": 1, "slide_artifacts": 0},
+        ),
+        ("run.finished", {"output_dir": str(output_dir), "logs_dir": str(output_dir / "logs")}),
+    ]
+
+
+def test_run_with_coordinates_counts_hierarchical_artifacts_as_tile_artifacts(
+    tmp_path, encoded_regions, num_gpus, events
+):
+    slides = [_slide(tmp_path, "slide-a", TISSUE)]
+
+    inference.run_pipeline_with_coordinates(
+        _model(),
+        coordinates_dir=_tile(tmp_path, slides, HIERARCHICAL),
+        preprocessing=HIERARCHICAL,
+        execution=ExecutionOptions(output_dir=tmp_path / "out", output_format="npz", num_gpus=num_gpus),
+    )
+
+    assert [event.payload for event in events if event.kind == "embedding.finished"] == [
+        {"slide_count": 1, "slides_completed": 1, "tile_artifacts": 1, "slide_artifacts": 0}
+    ]
+
+
+def test_run_with_coordinates_finishes_when_no_requested_slide_has_tiles(
+    tmp_path, encoded, num_gpus, events
+):
+    coordinates_dir = _shared_tiling_dir(tmp_path)
+    output_dir = tmp_path / "out"
+
+    inference.run_pipeline_with_coordinates(
+        _model(),
+        coordinates_dir=coordinates_dir,
+        slides=[_slide(tmp_path, "requested-empty", BACKGROUND)],
+        preprocessing=PREPROCESSING,
+        execution=ExecutionOptions(output_dir=output_dir, output_format="npz", num_gpus=num_gpus),
+    )
+
+    assert encoded == []
+    assert [(event.kind, event.payload) for event in events[-2:]] == [
+        (
+            "embedding.finished",
+            {"slide_count": 0, "slides_completed": 0, "tile_artifacts": 0, "slide_artifacts": 0},
+        ),
+        ("run.finished", {"output_dir": str(output_dir), "logs_dir": str(output_dir / "logs")}),
+    ]
+
+
+@pytest.fixture
+def failing_encoder(monkeypatch) -> None:
+    """Stub the tile encoder with one that raises."""
+
+    def encode_tiles(*_args, **_kwargs):
+        raise RuntimeError("encoder failed")
+
+    monkeypatch.setattr(embedding_pipeline, "compute_tile_embeddings_for_slide", encode_tiles)
+
+
+def _patient_model():
+    """A patient-level stand-in: the slide and patient encoders average their inputs."""
+    model = _model()
+    model.name, model.level = "moozy", "patient"
+    encoder = SimpleNamespace(
+        supports_tile_overlap=False,
+        encode_slide=lambda tiles, _coordinates, **_kwargs: tiles.mean(dim=0),
+        encode_patient=lambda slides: slides.mean(dim=0),
+    )
+    model._load_backend = lambda: SimpleNamespace(
+        feature_dim=2, device="cpu", model=encoder, transforms=None
+    )
+    return model
+
+
+def _embed(entry_point: str, root: Path, num_gpus: int):
+    """Embed one slide with tiles through ``entry_point``."""
+    slides = [_slide(root, "slide-a", TISSUE)]
+    execution = ExecutionOptions(output_dir=root / "out", output_format="npz", num_gpus=num_gpus)
+    if entry_point == "embed_slides":
+        return inference.embed_slides(_model(), slides, preprocessing=PREPROCESSING, execution=execution)
+    if entry_point == "embed_patients":
+        return inference.embed_patients(
+            _patient_model(), slides, preprocessing=PREPROCESSING, execution=execution
+        )
+    if entry_point == "run":
+        return inference.run_pipeline(_model(), slides=slides, preprocessing=PREPROCESSING, execution=execution)
+    return inference.run_pipeline_with_coordinates(
+        _model(),
+        coordinates_dir=_tile(root, slides),
+        slides=slides,
+        preprocessing=PREPROCESSING,
+        execution=execution,
+    )
+
+
+ENTRY_POINTS = ["embed_slides", "embed_patients", "run", "run_with_coordinates"]
+
+
+def _run_lifecycle(events: list[ProgressEvent]) -> list[str]:
+    return [event.kind for event in events if event.kind in {"run.started", "run.finished", "run.failed"}]
+
+
+@pytest.mark.parametrize("entry_point", ENTRY_POINTS)
+def test_a_successful_run_is_closed_by_one_run_finished(tmp_path, encoded, num_gpus, events, entry_point):
+    _embed(entry_point, tmp_path, num_gpus)
+
+    assert _run_lifecycle(events) == ["run.started", "run.finished"]
+
+
+@pytest.mark.parametrize("entry_point", ENTRY_POINTS)
+def test_a_failed_run_is_closed_by_one_run_failed_and_finishes_nothing(
+    tmp_path, failing_encoder, num_gpus, events, entry_point
+):
+    with pytest.raises(RuntimeError, match="encoder failed"):
+        _embed(entry_point, tmp_path, num_gpus)
+
+    assert _run_lifecycle(events) == ["run.started", "run.failed"]
+    assert "embedding.finished" not in [event.kind for event in events]
