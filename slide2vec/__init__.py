@@ -32,7 +32,7 @@ from slide2vec.encoders import (
 )
 
 
-__version__ = "7.1.6"
+__version__ = "7.1.7"
 
 __all__ = [
     "Model",
