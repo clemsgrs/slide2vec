@@ -3,12 +3,12 @@ Preprocessing
 
 Use :class:`~slide2vec.PreprocessingConfig` to choose slide readers, tile
 geometry, tissue segmentation, annotation sampling, and previews.
-Preprocessing requires hs2p 6.1.0 or newer.
+Preprocessing requires hs2p 6.1.3 or newer.
 
 ``PreprocessingConfig`` holds hs2p's config dataclasses as given:
 
 - ``tiling`` — :class:`hs2p.TilingConfig`: spacing, tile size, tolerance,
-  overlap, ``backend``, ``mask_backend``.
+  overlap, ``grid``, ``backend``, ``mask_backend``.
 - ``segmentation`` — :class:`hs2p.SegmentationConfig`.
 - ``filter`` — :class:`hs2p.FilterConfig`.
 - ``preview`` — :class:`hs2p.PreviewConfig`.
@@ -57,14 +57,13 @@ Slides without resolution metadata require ``spacing_at_level_0``. This
 includes untagged TIFFs opened with VIPS: hs2p 5 raises an error instead of
 assuming a spacing of 1000 µm/px.
 
-Importing cuCIM opens NVIDIA's cuFile (GPUDirect Storage) driver. Without the
-``nvidia-fs`` kernel module that driver falls back to a compatibility mode which
-holds an idle CUDA context of about 520 MiB on every visible GPU, although reads
-then go through ordinary file I/O. ``import slide2vec`` therefore points
-``CUFILE_ENV_PATH_JSON`` at a bundled config that disallows compatibility mode:
-cuCIM reads the same pixels and no context is created. Machines with
-``nvidia-fs`` loaded keep GPUDirect Storage. To use your own cuFile config, set
-``CUFILE_ENV_PATH_JSON`` before importing slide2vec; an existing value is kept.
+Importing cuCIM loads NVIDIA's cuFile (GPUDirect Storage) library, which starts
+a thread pool that holds an idle CUDA context on every visible GPU and aborts
+the process when a GPU is nearly full. hs2p's cuCIM reader therefore points
+``CUFILE_ENV_PATH_JSON`` at a bundled config that turns the pool off before it
+imports cuCIM: cuCIM reads the same pixels and no context is created. To use
+your own cuFile config, set ``CUFILE_ENV_PATH_JSON`` before the first slide is
+opened; an existing value is kept.
 
 ``tiling.mask_backend`` controls the reader used for **source masks** —
 precomputed tissue masks and annotation masks — and accepts the same values,

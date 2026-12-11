@@ -1307,7 +1307,7 @@ wheels = [
 
 [[package]]
 name = "hs2p"
-version = "6.1.0"
+version = "6.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h5py" },
@@ -1323,9 +1323,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "wandb" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f2/a4/df319669c2a4a36026023ac1fbc5605f300797463fc7028c4e60b19d546a/hs2p-6.1.0.tar.gz", hash = "sha256:51b43244218ed48e17770788280e68447d98473fae431f0c15bc8e736c0de4d2", size = 243548, upload-time = "2026-10-12T18:06:32.461Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/42/74/222eb1afb43469d82e585348dbe4cfa5b839bebaef5a6b66a18b21d22d61/hs2p-6.1.3.tar.gz", hash = "sha256:0e6650436119c7111f25d1e4b982f78d98af8d8ac083f9f143708f8b4b70c0b7", size = 270791, upload-time = "2026-12-10T16:24:29.031Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/c7/7aef2d35e54ff0022c04c0fb277986b7b48c003336307835ceb60c9fb057/hs2p-6.1.0-py3-none-any.whl", hash = "sha256:1073f7e16e95ee996b92588ce1fb8dec88260120978b928cab0a96d86d3f4a2e", size = 141021, upload-time = "2026-10-12T18:06:31.313Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/b3/798d340b9a9b08d29c8d45bb97fc68025622fcbe766698ba9aeb965d4e59/hs2p-6.1.3-py3-none-any.whl", hash = "sha256:678258a3664ce225b642aa017d1a8cedd0f8a9f5ce9dfceff61b421fdcadd732", size = 151272, upload-time = "2026-12-10T16:24:27.947Z" },
 ]
 
 [package.optional-dependencies]
@@ -4167,7 +4167,7 @@ requires-dist = [
     { name = "flake8-pyproject", marker = "extra == 'testing'", specifier = ">=1.2.3" },
     { name = "flash-attn", marker = "extra == 'flash-attn'", specifier = ">=2.6.3" },
     { name = "furo", marker = "extra == 'docs'" },
-    { name = "hs2p", extras = ["asap", "cucim", "openslide", "sam2", "tifffile", "vips"], specifier = ">=6.1.0" },
+    { name = "hs2p", extras = ["asap", "cucim", "openslide", "sam2", "tifffile", "vips"], specifier = ">=6.1.3" },
     { name = "huggingface-hub" },
     { name = "matplotlib" },
     { name = "mypy", marker = "extra == 'testing'", specifier = ">=0.910" },
